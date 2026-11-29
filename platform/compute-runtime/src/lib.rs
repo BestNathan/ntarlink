@@ -131,6 +131,7 @@ pub struct PolicyOutcome {
     pub started_ns: Option<u64>,
     pub compute_completed_ns: Option<u64>,
     pub completed_ns: Option<u64>,
+    /// Modeled reservation admitted when execution starts, not a feasibility precheck.
     pub resource_reservation: Option<ResourceReservation>,
     pub produced_artifact: Option<ProducedArtifact>,
     pub transfer: Option<ArtifactTransfer>,
@@ -399,6 +400,7 @@ fn run_policy(scenario: &ComputeExperiment, policy: Placement) -> Result<PolicyO
         &scenario.ground_node
     };
     let mut outcome = PolicyOutcome::new(policy, &node.id);
+    // Check feasibility before sending input, but admit only when execution starts.
     let reservation = match reserve(node, task, input.size_bytes) {
         Ok(reservation) => reservation,
         Err(reason) => {
@@ -407,7 +409,6 @@ fn run_policy(scenario: &ComputeExperiment, policy: Placement) -> Result<PolicyO
         }
     };
     let cpu_duration = reservation.modeled_cpu_duration_ns;
-    outcome.resource_reservation = Some(reservation);
     // A complete transfer must fit its injection schedule inside the virtual horizon.
     // This is a policy-level deadline failure, not an invalid experiment.
     let transfer_fits_horizon = |bytes: u64, at_ns: u64| -> bool {
@@ -456,6 +457,7 @@ fn run_policy(scenario: &ComputeExperiment, policy: Placement) -> Result<PolicyO
         );
         return Ok(outcome);
     }
+    outcome.resource_reservation = Some(reservation);
     outcome.started_ns = Some(start_ns);
     let Some(completed_compute) = start_ns.checked_add(cpu_duration) else {
         // An otherwise valid modeled workload may exceed the representable
@@ -602,7 +604,7 @@ mod tests {
         );
         assert!(ground.packet_report.is_some());
         assert!(ground.started_ns.is_none());
-        assert!(ground.resource_reservation.is_some());
+        assert!(ground.resource_reservation.is_none());
         assert!(ground.compute_completed_ns.is_none());
         assert!(ground.produced_artifact.is_none());
         assert_eq!(
@@ -623,6 +625,8 @@ mod tests {
             (&report.ground_only, report.input_bytes),
             (&report.onboard_first, report.output_bytes),
         ] {
+            assert!(outcome.resource_reservation.is_some());
+            assert!(outcome.started_ns.is_some());
             let transfer = outcome.transfer.as_ref().unwrap();
             assert_eq!(transfer.injected_bytes, size);
             assert_eq!(transfer.delivered_bytes, size);
@@ -691,6 +695,9 @@ mod tests {
             );
         }
         assert!(report.ground_only.produced_artifact.is_none());
+        assert!(report.ground_only.started_ns.is_none());
+        assert!(report.ground_only.resource_reservation.is_none());
+        assert!(report.onboard_first.resource_reservation.is_some());
         assert!(report.onboard_first.produced_artifact.is_some());
     }
 
